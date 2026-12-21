@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Судебный полигон — дело Саши (Золотов, ч.4 ст.159 УК РФ)</title>
+<style>
+  :root{
+    --bg:#10131a; --panel:#1a1f2b; --panel2:#222836; --ink:#e8ecf4;
+    --muted:#9aa3b5; --line:#2e3648; --acc:#7aa2ff; --ok:#3dca7a;
+    --warn:#e6b04c; --bad:#e66a6a; --def:#64b5f6; --pro:#f06292;
+    --jud:#ffd54f; --vict:#b39ddb; --exp:#81c784;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+  header{padding:16px 22px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:12px;align-items:center;background:linear-gradient(180deg,#151b29,#10131a)}
+  header h1{font-size:20px;margin:0;font-weight:700}
+  header .sub{color:var(--muted);font-size:13px;margin-top:3px}
+  .badges{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap}
+  .badge{background:var(--panel2);border:1px solid var(--line);padding:5px 11px;border-radius:20px;font-size:12px;color:var(--muted)}
+  .badge b{color:var(--ink)}
+  .wrap{display:grid;grid-template-columns:300px 1fr;min-height:calc(100vh - 70px)}
+  .sidebar{border-right:1px solid var(--line);padding:16px;background:var(--panel);overflow:auto}
+  .main{padding:18px 22px;overflow:auto}
+  h2{font-size:15px;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);margin:18px 0 10px}
+  h2:first-child{margin-top:0}
+  .card{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px}
+  .kv{display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-bottom:1px dashed #2a3245;font-size:13px}
+  .kv:last-child{border-bottom:none}
+  .kv b{color:var(--ink)}
+  .role{display:flex;align-items:center;gap:9px;padding:8px;border-radius:8px;background:var(--panel2);border:1px solid var(--line);margin-bottom:6px;cursor:pointer;font-size:13px}
+  .role:hover{border-color:var(--acc)}
+  .dot{width:10px;height:10px;border-radius:50%;flex:none}
+  .roles{margin-top:10px}
+  .actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+  .btn{background:var(--panel2);border:1px solid var(--line);color:var(--ink);padding:10px 12px;border-radius:8px;cursor:pointer;font-size:13px;text-align:left}
+  .btn:hover{border-color:var(--acc);background:#252e40}
+  .btn.primary{background:var(--acc);color:#0d1220;border:none;font-weight:600}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .scene{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+  .msg{max-width:82%;padding:10px 14px;border-radius:12px;font-size:14px;line-height:1.5;white-space:pre-wrap;position:relative}
+  .msg .who{display:block;font-size:11px;color:var(--muted);margin-bottom:3px;font-weight:600;text-transform:uppercase}
+  .argue{margin-left:auto;background:#232a3d}
+  .state,.pro{background:#232a3d}
+  .judge{background:#33301c;border:1px solid #5c5118}
+  .court{background:#2a2323}
+  .tool{background:#10251a;border:1px solid #1e4a33}
+  .msg .tag{display:inline-block;margin-top:6px;font-size:11px;color:var(--muted);border:1px solid var(--line);padding:2px 8px;border-radius:12px;margin-right:6px}
+  .src{color:var(--acc);font-size:12px;cursor:pointer;text-decoration:underline}
+  .journal{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px;background:#12161f;font-size:12px}
+  .journal div{padding:3px 4px;border-bottom:1px solid #1d2331;color:var(--muted)}
+  .journal b{color:var(--ink)}
+  .hint{color:var(--muted);font-size:12px;margin-top:6px}
+  input[type=text]{width:100%;background:#12161f;border:1px solid var(--line);color:var(--ink);padding:9px 11px;border-radius:8px;font-size:13px}
+  .resalt{background:#0f2a1c;border:1px solid #1e4a33;border-radius:8px;padding:8px;font-size:13px;white-space:pre-wrap;margin-top:6px;color:#bfe8d0}
+  .resalt.err{background:#2a1515;border-color:#5c2a2a;color:#f0b9b9}
+  .qa{display:flex;gap:8px;margin-top:6px}
+  .qa .btn{flex:none}
+  .statusbadge{display:inline-block;padding:3px 10px;border-radius:14px;font-size:11px;font-weight:600}
+  .ev{margin-top:10px}
+  .ev .lbl{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.3px}
+  .srcitem{font-size:12px;color:var(--muted);padding:3px 0}
+  .srcitem .src{color:var(--acc)}
+  .timeline{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+  .tl-step{font-size:12px;padding:4px 10px;border:1px solid var(--line);border-radius:16px;color:var(--muted)}
+  .tl-step.done{border-color:var(--ok);color:var(--ok)}
+  .tl-step.now{border-color:var(--warn);color:var(--warn);font-weight:600}
+  textarea.probe{width:100%;min-height:64px;background:#12161f;border:1px solid var(--line);color:var(--ink);padding:9px 11px;border-radius:8px;font-size:13px;resize:vertical;font-family:inherit}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}
+  @media(max-width:900px){.wrap{grid-template-columns:1fr}.row2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>⚖ Судебный полигон</h1>
+    <div class="sub">Уголовное дело № 12501150017000631 · Золотов А.В. · ч.4 ст.159 УК РФ · интерактивный тренажёр позиции защиты</div>
+  </div>
+  <div class="badges">
+    <span class="badge">Корпус Case: <b>5401 чанкъ</b></span>
+    <span class="badge">Экспертиза: <b>№359-04/26, №1239-11/25</b></span>
+    <span class="badge" id="ragState">RAG: проверяю…</span>
+  </div>
+</header>
+<div class="wrap">
+  <div class="sidebar">
+    <h2>Карточка дела</h2>
+    <div class="card">
+      <div class="kv"><span>Обвиняемый</span><b>Золотов А.В.</b></div>
+      <div class="kv"><span>Квалификация</span><b>ч.4 ст.159 УК</b></div>
+      <div class="kv"><span>Потерпевший</span><b>Фонд капремонта МКД БО</b></div>
+      <div class="kv"><span>Объекты</span><b>Воровского,8 · Мальцева,14</b></div>
+      <div class="kv"><span>Ущерб (обвинение)</span><b>2 083 174 ₽</b></div>
+      <div class="kv"><span>Судимость</span><b>не судим</b></div>
+    </div>
+
+    <h2>Роли</h2>
+    <div class="roles">
+      <div class="role" data-role="def"><span class="dot" style="background:var(--def)"></span>Защитник (Вы)</div>
+      <div class="role" data-role="pro"><span class="dot" style="background:var(--pro)"></span>Обвинитель</div>
+      <div class="role" data-role="jud"><span class="dot" style="background:var(--jud)"></span>Судья</div>
+      <div class="role" data-role="vict"><span class="dot" style="background:var(--vict)"></span>Потерпевший (Фонд)</div>
+      <div class="role" data-role="exp"><span class="dot" style="background:var(--exp)"></span>Эксперт</div>
+    </div>
+
+    <h2>Ход процесса</h2>
+    <div class="timeline" id="timeline"></div>
+
+    <h2>Журнал</h2>
+    <div class="journal" id="journal"></div>
+  </div>
+
+  <div class="main">
+    <h2>Сцена заседания</h2>
+    <div class="scene" id="scene">
+      <div class="msg court"><span class="who">Система</span>Добро пожаловать в судебный полигон по делу Саши. Это учебный тренажёр: Вы защитник, оппонентов играет симуляция на материалах дела. Выбирайте ход, проверяйте опору на доказательства через RAG. <span class="tag">цель: отработать позицию защиты</span></div>
+    </div>
+
+    <h2>Ходы защитника</h2>
+    <div class="actions">
+      <button class="btn" data-act="vopros">❓ Задать вопрос участнику</button>
+      <button class="btn" data-act="hodataistvo">📋 Заявить ходатайство</button>
+      <button class="btn" data-act="vozrazhenie">🛑 Возражение</button>
+      <button class="btn" data-act="fact">📄 Запросить факт из дела (RAG Case)</button>
+      <button class="btn" data-act="precedent">⚖ Найти практику (RAG Judicial)</button>
+      <button class="btn" data-act="pause">⏸ Пауза и разбор</button>
+      <button class="btn primary" data-act="summa">🧮 Проверить расчёт ущерба</button>
+    </div>
+    <div class="hint">Каждый ход защитника проверяет соответствие хода легальной позиции и даёт опору на материалы дела.</div>
+
+    <div class="row2">
+      <div>
+        <h2>Проверка по делу (RAG Case)</h2>
+        <div class="qa">
+          <input type="text" id="qCase" placeholder="Например: сумма ущерба потерпевшему / выводы экспертизы / акты КС-2">
+          <button class="btn primary" id="bCase">Проверить</button>
+        </div>
+        <div id="resCase" class="resalt">Введите запрос к материалам дела.</div>
+      </div>
+      <div>
+        <h2>Проверка по практике (RAG Judicial)</h2>
+        <div class="qa">
+          <input type="text" id="qJud" placeholder="Например: возврат дела прокурору / оправдание по ч.4 ст.159 / экспертиза">
+          <button class="btn primary" id="bJud">Найти</button>
+        </div>
+        <div id="resJud" class="resalt">Введите запрос к судебной практике.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const CASE_STEPS = [
+  "Открытие заседания","Ходатайства","Исследование доказательств",
+  "Допросы","Проверка экспертизы","Прения сторон","Последнее слово","Решение"
+];
+let step = 0;
+const journal = [];
+
+function log(txt){ journal.push(txt); renderJournal(); }
+function el(tag, cls, html){ const e=document.createElement(tag); if(cls)e.className=cls; if(html!=null)e.innerHTML=html; return e; }
+function sceneMsg(who, color, text, tags=[]){
+  const d=document.createElement("div");
+  d.className="msg";
+  d.style.borderLeft = "3px solid "+(color||"#3a4156");
+  d.innerHTML = "<span class='who'>"+who+"</span>"+text+
+    tags.map(t=>"<span class='tag'>"+t+"</span>").join("");
+  document.getElementById("scene").appendChild(d);
+  d.scrollIntoView({block:"nearest"});
+  return d;
+}
+function renderJournal(){
+  const j=document.getElementById("journal"); j.innerHTML="";
+  journal.slice(-40).forEach(t=>{ j.appendChild(el("div",null,"<b>»</b> "+escapeHtml(t))); });
+}
+function escapeHtml(s){return (s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+function renderTimeline(){
+  const t=document.getElementById("timeline"); t.innerHTML="";
+  CASE_STEPS.forEach((s,i)=>{ t.appendChild(el("span","tl-step"+(i<step?" done":i===step?" now":""),s)); });
+}
+function setRes(id, data, isErr){
+  const el=document.getElementById(id); el.className="resalt"+(isErr?" err":"");
+  el.textContent = typeof data==="string" ? data : JSON.stringify(data,null,1);
+}
+
+async function api(path, payload){
+  const r = await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+  return r.json();
+}
+
+async function checkHealth(){
+  try{ const r=await fetch("/api/health"); const d=await r.json();
+    document.getElementById("ragState").innerHTML="RAG: <b>готов</b> (case "+d.case_id+")";
+  }catch(e){ document.getElementById("ragState").innerHTML="RAG: <b>нет связи</b>"; }
+}
+
+document.getElementById("bCase").onclick = async ()=>{
+  const q=document.getElementById("qCase").value.trim(); if(!q)return;
+  setRes("resCase","ищу по делу…");
+  const d=await api("/api/case",{question:q});
+  const items=d.items||d.lexical||[];
+  if(!items.length){ setRes("resCase", d.error||"нет результатов"); return; }
+  let out="По делу найдено ("+(d.dense_available?"гибрид":"lexical")+"):\n";
+  items.slice(0,6).forEach(it=>{ out+="\n▪ "+it.source+" · стр."+it.page+"\n"+(it.text||"")+"\n"; });
+  setRes("resCase",out);
+  sceneMsg("Защитник","#64b5f6",escapeHtml("Проверка по делу: «"+q+"»"),["RAG Case"]);
+};
+
+document.getElementById("bJud").onclick = async ()=>{
+  const q=document.getElementById("qJud").value.trim(); if(!q)return;
+  setRes("resJud","ищу практику…");
+  const d=await api("/api/judicial",{question:q});
+  const res=d.results||[];
+  if(!res.length||res[0].error){ setRes("resJud",res[0]?.error||"нет результатов"); return; }
+  let out="Судебная практика:\n";
+  res.forEach(r=>{ out+="\n▪ "+r.case_number+" · "+r.court+" · "+r.date+" ["+r.section+"]\n"+(r.text||"")+"\n"; });
+  setRes("resJud",out);
+};
+
+document.querySelectorAll(".actions .btn").forEach(b=>{
+  b.onclick = ()=>dispatch(b.dataset.act);
+});
+
+async function dispatch(act){
+  switch(act){
+    case "fact":
+      sceneMsg("Защитник","#64b5f6","Запрашиваю подтверждающий факт из материалов дела (RAG Case).",["ход"]);
+      log("Ход: запрос факта из дела");
+      break;
+    case "precedent":
+      sceneMsg("Защитник","#64b5f6","Ищу прецедентную/позиционную опору в судебной практике (RAG Judicial).",["ход"]);
+      log("Ход: поиск практики");
+      break;
+    case "vopros":
+      sceneMsg("Судья","#ffd54f","На какой вопрос Вы хотите полагаться у участника? Поясните — и я разрешу ответить в рамках предмета.",["процесс"]);
+      sceneMsg("Защитник","#64b5f6","Хочу уточнить фактический объём работ и применённые материалы по актам КС-2 (Воровского,8).",["ход"]);
+      log("Ход: вопрос участнику");
+      break;
+    case "hodataistvo":
+      sceneMsg("Защитник","#64b5f6","Заявляю ходатайство о возврате дела прокурору: размер ущерба не установлен, заключение №359-04/26 не утверждено руководителем.",["ходатайство"]);
+      sceneMsg("Судья","#ffd54f","Ходатайство зафиксировано. Проверю довод против необходимости дополнительного исследования.",["процесс"]);
+      log("Ход: ходатайство о возврате дела");
+      break;
+    case "vozrazhenie":
+      sceneMsg("Обвинитель","#f06292","Позиция защиты несостоятельна: ущерб подтверждён актами КС-2 и экспертизой.",["довод"]);
+      sceneMsg("Защитник","#64b5f6","Возражаю: экспертиза №1239-11/25 указывает лишь на ошибки сметного расчёта на 477 724,40 ₽, а не на полный ущерб; методология Минстроя проигнорирована.",["возражение"]);
+      log("Ход: возражение");
+      break;
+    case "summa":
+      sceneMsg("Защитник","#3dca7a","Проверяю расчёт ущерба: обвинение заявляет 2 083 174 ₽, но экспертиза №1239-11/25 оценивает невыполненные работы в 477 724,40 ₽ по Воровского,8; сумма определена без учёта фактически выполненных работ (<i>см.</i> ОЗ, раздел о привлечении в качестве обвиняемого).",["анализ","размер ущерба"]);
+      log("Ход: проверка расчёта ущерба");
+      break;
+    case "pause":
+      sceneMsg("Координатор","#888","Пауза. Разбор: ваша готовность к вопросам по объёму работ, экспертизе и гражданско-правовой природе спора. Выберите следующий ход.",["пауза"]);
+      log("Пауза и разбор");
+      break;
+  }
+  if(step < CASE_STEPS.length-1){ step++; renderTimeline(); }
+}
+
+// сессия: 4 автоподсказки
+renderTimeline();
+log("Сессия судебного полигона открыта (дело Саши, ч.4 ст.159 УК РФ)");
+sceneMsg("Защитник","#64b5f6","Готов к отработке позиции. Ключевые линии защиты: недоказанность размера ущерба, недопустимость экспертизы №359-04/26, гражданско-правовая природа спора, отсутствие корыстной цели.",["план защиты"]);
+checkHealth();
+</script>
+</body>
+</html>
