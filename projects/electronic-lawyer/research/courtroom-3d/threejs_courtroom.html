@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Правосфера Courtroom 3D — зал суда</title>
+<style>
+  body{margin:0;overflow:hidden;font-family:system-ui,sans-serif;background:#0d1016}
+  #overlay{position:fixed;left:16px;bottom:16px;z-index:5;background:rgba(8,10,16,.72);
+    color:#fff;padding:12px 16px;border-radius:12px;font-size:15px;max-width:64%;line-height:1.5;
+    border:1px solid rgba(255,255,255,.08);backdrop-filter:blur(6px)}
+  #overlay .who{font-weight:700;color:#ffd54f}
+  #overlay .text{color:#eef2f8}
+  #overlay .simbadge{color:#ff9a9a;font-size:12px;margin-top:6px;letter-spacing:.5px}
+  #hud{position:fixed;right:16px;top:16px;z-index:5;background:rgba(8,10,16,.72);
+    color:#dfe8f5;padding:10px 14px;border-radius:12px;font-size:13px;line-height:1.7;
+    border:1px solid rgba(255,255,255,.08)}
+  #hud b{color:#fff}
+  #controls{position:fixed;left:16px;top:16px;z-index:5;background:rgba(8,10,16,.72);
+    color:#fff;padding:10px 14px;border-radius:12px;font-size:13px;border:1px solid rgba(255,255,255,.08)}
+  button{background:#2a6bff;border:none;color:#fff;padding:6px 12px;border-radius:8px;cursor:pointer;margin-right:6px}
+  select{background:#0e1118;color:#fff;border:1px solid #333;padding:4px 8px;border-radius:7px}
+</style></head>
+<body>
+<div id="controls">Камера: <select id="camsel"></select><button id="next">▶ Следующая реплика</button></div>
+<div id="hud"><b id="stat">Симуляция запускается…</b><br>Этап: <b id="stage">Открытие заседания</b></div>
+<div id="overlay"><span class="who" id="speaker">Система</span>: <span class="text" id="speech">Зал суда готов к работе.</span>
+  <div class="simbadge">СИМУЛЯЦИЯ — НЕ РЕАЛЬНОЕ СУДЕБНОЕ ЗАСЕДАНИЕ</div></div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js"></script>
+<script>
+const EVENTS=[
+ {speaker:"Судья",text:"Слушание по делу №12501150017000631 открыто. Слово — государственному обвинителю.",camera:"judge"},
+ {speaker:"Прокурор",text:"Поддерживаю обвинение по ч.4 ст.159 УК РФ. Ущерб потерпевшему — 2 083 174 рубля.",camera:"pro"},
+ {speaker:"Защитник",text:"Возражаю: экспертиза №1239-11/25 оценивает невыполненные работы лишь в 477 724,40 рубля.",camera:"def"},
+ {speaker:"Потерпевший",text:"Позиция фонда капремонта изложена в иске и материалах дела.",camera:"vict"},
+ {speaker:"Судья",text:"Переходим к исследованию доказательств. На экран выводятся расчёты по делу.",camera:"doc",doc:true},
+];
+const step={i:0};
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x14161d);
+scene.fog=new THREE.Fog(0x14161d,14,30);
+const camera=new THREE.PerspectiveCamera(48,innerWidth/innerHeight,0.1,100);
+camera.position.set(0,2.5,6.2); camera.lookAt(0,1.2,-2);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const sun=new THREE.DirectionalLight(0xffe8c8,1.9); sun.position.set(5,10,6); sun.castShadow=true;
+sun.shadow.mapSize.set(1024,1024); sun.shadow.camera.near=1; sun.shadow.camera.far=24;
+scene.add(sun); scene.add(new THREE.AmbientLight(0xdfe4ff,0.95));
+const fill=new THREE.DirectionalLight(0x88aaff,0.7); fill.position.set(-6,4,-2); scene.add(fill);
+const rim=new THREE.DirectionalLight(0xffd9a0,0.8); rim.position.set(0,2,6); scene.add(rim);
+
+// --- Зал ---
+const floor=new THREE.Mesh(new THREE.BoxGeometry(16,0.35,12),new THREE.MeshStandardMaterial({color:0x4a4238,roughness:.95}));
+floor.position.y=-0.175; floor.receiveShadow=true; scene.add(floor);
+function wall(w,h,d,x,y,z,c){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshStandardMaterial({color:c||0x3a3630,roughness:.98}));m.position.set(x,y,z);m.receiveShadow=true;scene.add(m);return m;}
+wall(16,7,0.5,0,3.5,-6,0x443f37); // задняя
+wall(0.5,7,12,-8,3.5,0,0x38342e); // левая
+wall(0.5,7,12,8,3.5,0,0x38342e);  // правая
+wall(16,0.5,12,0,6.7,0,0x2c2924); // потолок
+
+// Стол судьи (массивный подиум, скрывает мантию и ноги)
+const desk=new THREE.Mesh(new THREE.BoxGeometry(4.6,1.9,2.1),new THREE.MeshStandardMaterial({color:0x54391f,roughness:.85}));
+desk.position.set(0,0.95,-3.6); desk.castShadow=true; desk.receiveShadow=true; scene.add(desk);
+// верхняя доска стола
+const deskTop=new THREE.Mesh(new THREE.BoxGeometry(4.9,0.16,2.35),new THREE.MeshStandardMaterial({color:0x6b4a28,roughness:.6}));
+deskTop.position.set(0,1.85,-3.6); deskTop.castShadow=true; scene.add(deskTop);
+// фасадная панель/бортик
+const deskFront=new THREE.Mesh(new THREE.BoxGeometry(4.9,0.5,0.12),new THREE.MeshStandardMaterial({color:0x3c2a15}));
+deskFront.position.set(0,0.55,-2.62); scene.add(deskFront);
+
+// Трибуна для выступающих (условная кафедра перед судьёй)
+const tribGroup=new THREE.Group();
+const tribPillar=new THREE.Mesh(new THREE.CylinderGeometry(0.32,0.42,1.05,14),new THREE.MeshStandardMaterial({color:0x6a4d2e,roughness:.8}));
+tribPillar.position.y=0.52; tribPillar.castShadow=true; tribGroup.add(tribPillar);
+const tribTop=new THREE.Mesh(new THREE.BoxGeometry(0.95,0.08,0.6),new THREE.MeshStandardMaterial({color:0x7a5a34}));
+tribTop.position.set(0,1.0,0); tribTop.castShadow=true; tribGroup.add(tribTop);
+tribGroup.position.set(0,0,-0.6); scene.add(tribGroup);
+const tribStand=new THREE.Vector3(0,0,-0.5); // точка, где стоит выступающий у трибуны
+
+// Динамический экран-табло (обновляется по событиям)
+function makeBoard(){
+  const c=document.createElement('canvas');c.width=768;c.height=384;const x=c.getContext('2d');
+  const tex=new THREE.CanvasTexture(c);tex.anisotropy=4;
+  const m=new THREE.MeshBasicMaterial({map:tex});
+  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(6,3),m);
+  mesh.position.set(0,4.3,-5.7); mesh.rotateY(0); scene.add(mesh);
+  const draw=(stage,who)=>{
+    x.fillStyle='#0b0e14'; x.fillRect(0,0,768,384);
+    x.strokeStyle='#2e3a52'; x.lineWidth=3; x.strokeRect(10,10,748,364);
+    x.fillStyle='#4a658a'; x.font='bold 26px system-ui'; x.fillText('ЗАЛ СУДА • ПРАВОСФЕРА', 300,46);
+    x.fillStyle='#fff'; x.font='42px system-ui'; x.fillText(stage,40,140);
+    x.fillStyle='#ffd54f'; x.font='bold 50px system-ui'; x.fillText('Говорит: '+who,40,250);
+    x.fillStyle='#8899bb'; x.font='22px system-ui'; x.fillText('СИМУЛЯЦИЯ — НЕ РЕАЛЬНОЕ СУДЕБНОЕ ЗАСЕДАНИЕ',150,340);
+    tex.needsUpdate=true;
+  };
+  draw('Открытие заседания','—');
+  return {mesh,draw};
+}
+const board=makeBoard();
+
+// --- лицо ---
+function makeFace(mood){
+  const c=document.createElement('canvas');c.width=160;c.height=160;const x=c.getContext('2d');
+  x.clearRect(0,0,160,160);
+  const brow=mood==='angry'?45:(mood==='grin'?53:49);
+  function eye(cx,s){
+    x.fillStyle='#fff'; x.beginPath(); x.ellipse(cx,64,12,10,0,0,7); x.fill();
+    x.fillStyle = mood==='angry' ? '#a0242a' : (mood==='serious' ? '#3a3f56' : '#2456a0');
+    x.beginPath(); x.arc(cx,64,6.5,0,7); x.fill();
+    x.fillStyle='#141414'; x.beginPath(); x.arc(cx,64,3.1,0,7); x.fill();
+    x.fillStyle='#fff'; x.beginPath(); x.arc(cx-2.6,62,1.6,0,7); x.fill();
+    x.strokeStyle='#4a3524'; x.lineWidth=2.6; x.lineCap='round';
+    x.beginPath(); x.moveTo(cx-s*6,55); x.lineTo(cx-s*1,51); x.lineTo(cx+s*4,54); x.stroke();
+    x.strokeStyle='#3a2a1a'; x.lineWidth=4; x.lineCap='round'; x.beginPath();
+    if(mood==='angry'){ x.moveTo(cx-s*11,brow+s*7); x.lineTo(cx+s*10,brow-s*7); }
+    else if(mood==='grin'){ x.moveTo(cx-s*11,brow-s*4); x.lineTo(cx+s*9,brow+s*2); }
+    else if(mood==='serious'){ x.moveTo(cx-s*11,brow+s*2); x.lineTo(cx+s*9,brow); }
+    else { x.moveTo(cx-s*11,brow+s*1); x.lineTo(cx+s*11,brow+s*1); }
+    x.stroke();
+  }
+  eye(52,-1); eye(108,1);
+  x.strokeStyle='#b0805a'; x.lineWidth=3; x.lineCap='round';
+  x.beginPath(); x.moveTo(80,74); x.quadraticCurveTo(88,74,86,81); x.stroke();
+  x.strokeStyle='#4a2a1a'; x.lineWidth=4.5; x.lineCap='round';
+  if(mood==='grin'){ x.beginPath(); x.arc(80,92,20,0.15*Math.PI,0.85*Math.PI); x.stroke(); }
+  else if(mood==='angry'){ x.beginPath(); x.moveTo(62,102); x.lineTo(82,98); x.lineTo(98,102); x.stroke(); }
+  else if(mood==='serious'){ x.beginPath(); x.moveTo(66,98); x.lineTo(80,92); x.lineTo(94,98); x.stroke(); }
+  else { x.beginPath(); x.moveTo(68,98); x.lineTo(92,98); x.stroke(); }
+  return new THREE.CanvasTexture(c);
+}
+
+function buildPerson(theme){
+  const g=new THREE.Group();
+  const matTorso=new THREE.MeshStandardMaterial({color:theme.suit});
+  const matSkin=new THREE.MeshStandardMaterial({color:theme.head||0xe0b48a});
+  const legs=[];
+  [-0.15,0.15].forEach(x=>{const l=new THREE.Mesh(new THREE.BoxGeometry(0.17,0.5,0.22),new THREE.MeshStandardMaterial({color:0x22252a}));l.position.set(x,0.25,0);g.add(l);legs.push(l);});
+  const torso=new THREE.Mesh(new THREE.CylinderGeometry(0.3,0.36,0.85,12),matTorso);
+  torso.position.y=0.95; g.add(torso);
+  if(theme.seated){ 
+    if(theme.extra==="judge"){
+      // высокое судейское кресло со спинкой
+      const seat=new THREE.Mesh(new THREE.BoxGeometry(0.9,0.2,0.85),new THREE.MeshStandardMaterial({color:0x2a1204}));
+      seat.position.y=0.5; g.add(seat);
+      const back=new THREE.Mesh(new THREE.BoxGeometry(0.9,1.9,0.16),new THREE.MeshStandardMaterial({color:0x3a1a08}));
+      back.position.set(0,1.7,-0.42); back.rotation.x=0.08; g.add(back);
+    } else {
+      const seat=new THREE.Mesh(new THREE.BoxGeometry(0.74,0.16,0.74),new THREE.MeshStandardMaterial({color:0x1a1c20}));seat.position.y=0.5;g.add(seat);
+      const back=new THREE.Mesh(new THREE.BoxGeometry(0.74,0.9,0.1),new THREE.MeshStandardMaterial({color:0x22252a}));back.position.set(0,1.1,-0.36);g.add(back);
+    }
+  }
+  const arms=[];
+  [-0.38,0.38].forEach(x=>{const a=new THREE.Mesh(new THREE.BoxGeometry(0.13,0.72,0.15),matTorso);a.position.set(x,1.0,0);a.geometry.translate(0,-0.36,0);a.position.y=1.0;g.add(a);arms.push(a);});
+  const headGeo=new THREE.SphereGeometry(0.23,26,26);
+  const head=new THREE.Mesh(headGeo,matSkin); head.position.y=1.62; g.add(head);
+  const faceTex=makeFace(theme.mood||'calm');
+  const faceMat=new THREE.SpriteMaterial({map:faceTex,transparent:true,depthWrite:false});
+  const face=new THREE.Sprite(faceMat); face.scale.set(0.5,0.5,1); face.position.set(0,1.64,0.21); g.add(face);
+  const hair=new THREE.Mesh(new THREE.SphereGeometry(0.252,20,14,0,Math.PI*2,0,Math.PI/2),
+    new THREE.MeshStandardMaterial({color:theme.hair||0x3a2a1a}));
+  hair.position.y=1.62; g.add(hair);
+  g.arms=arms; g.legs=legs; g.face=face; g.headObj=head; g.hair=hair; g.mood=theme.mood||'calm';
+  // Bubble речи (скрыт по умолчанию)
+  const bc=document.createElement('canvas');bc.width=384;bc.height=120;const bx=bc.getContext('2d');
+  bx.fillStyle='rgba(20,24,34,.88)'; round(bx,8,8,368,104,14); bx.fill();
+  bx.strokeStyle='#4a658a'; bx.lineWidth=3; round(bx,8,8,368,104,14); bx.stroke();
+  bx.fillStyle='#fff'; bx.font='bold 26px system-ui'; bx.textAlign='center'; bx.textBaseline='middle';
+  const btex=new THREE.CanvasTexture(bc);
+  const bubble=new THREE.Sprite(new THREE.SpriteMaterial({map:btex,transparent:true,depthWrite:false}));
+  bubble.scale.set(1.7,0.6,1); bubble.position.set(0.35,2.5,0); bubble.visible=false; g.add(bubble);
+  g.bubble=bubble; g.bubbleTex=btex; g.bubbleCtx=bx;
+  return g;
+}
+function round(x,a,b,c,d,r){x.beginPath();x.moveTo(a+r,b);x.arcTo(a+d,b,a+d,b+d,r);x.arcTo(a+d,b+d,a,b+d,r);x.arcTo(a,b+d,a,b,r);x.arcTo(a,b,a+d,b,r);x.closePath();}
+
+function setBubbleText(person,text){
+  const x=person.bubbleCtx; x.clearRect(0,0,384,120);
+  x.fillStyle='rgba(20,24,34,.92)'; round(x,8,8,368,104,14); x.fill();
+  x.strokeStyle='#4a658a'; x.lineWidth=3; round(x,8,8,368,104,14); x.stroke();
+  x.fillStyle='#fff'; x.font='bold 26px system-ui'; x.textAlign='center'; x.textBaseline='middle';
+  let t=text; if(t.length>42) t=t.slice(0,40)+'…';
+  x.fillText(t,192,60); person.bubbleTex.needsUpdate=true;
+}
+
+function seat(name,pos,color,key,extra,mood,seated){
+  const g=new THREE.Group(); g.name=key||name;
+  const theme={suit:color,head:0xe0b48a,extra:extra||null,mood:mood||'calm',seated:!!seated,
+    hair:key==='pro'?0x2a1f14:(key==='def'?0x2b2b2b:0x3a2a1a)};
+  const person=buildPerson(theme); g.add(person);
+  g.traverse(o=>{ if(o.isMesh && o.material && o.material.color) o.castShadow=(o!==null); });
+  if(theme.extra===null) person.hair.visible=Math.random()<0.8;
+  if(theme.extra==="judge"){
+    // торс (скрыт столом)
+    const robe=new THREE.Mesh(new THREE.CylinderGeometry(0.52,0.68,1.5,14),new THREE.MeshStandardMaterial({color:0x2b1f38}));
+    robe.position.y=1.0; robe.scale.set(1,1,0.85); g.add(robe);
+    const collar=new THREE.Mesh(new THREE.PlaneGeometry(0.5,0.2),new THREE.MeshStandardMaterial({color:0xf4f6ff,side:THREE.DoubleSide}));
+    collar.position.set(0,1.82,0.27); g.add(collar);
+const cap=new THREE.Mesh(new THREE.CylinderGeometry(0.26,0.3,0.18,7),new THREE.MeshStandardMaterial({color:0x22252a}));
+    cap.position.y=1.95; g.add(cap);
+    const capTop=new THREE.Mesh(new THREE.ConeGeometry(0.2,0.16,7),new THREE.MeshStandardMaterial({color:0x22252a}));
+    capTop.position.y=2.11; g.add(capTop);
+    // воротник-плашка виден над столом
+    collar.position.y=1.78;
+    person.hair.visible=false;
+  }
+  g.person=person; g.home=pos.clone();
+  g.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}});
+  g.position.copy(pos); scene.add(g); return g;
+}
+
+const roles={
+  judge:seat("Судья",     new THREE.Vector3(0,0.62,-4.85),  0x3a2d4a,"judge","judge","serious",true),
+  pro:  seat("Прокурор",  new THREE.Vector3(-2.9,0.5,0.9),0x31405c,"pro","pro","serious",false),
+  def:  seat("Защитник",  new THREE.Vector3(2.9,0.5,0.9), 0x3c4a5e,"def","def","calm",false),
+  vict: seat("Потерпевший",new THREE.Vector3(-2.9,0.5,2.4),0x7a5a7a,"vict",null,"calm",false),
+  def2: seat("Обвиняемый",new THREE.Vector3(2.9,0.5,2.4),  0x60666c,"def2",null,"serious",false),
+  sec:  seat("Секретарь", new THREE.Vector3(2.7,0.5,-5.3), 0x8a9aa8,"sec",null,"calm",true),
+};
+// увеличение фигур для читаемости
+for(const k in roles){ roles[k].scale.setScalar(1.45); }
+// подиумы-платформы для стоящих участников (обвинение/защита/потерпевший/обвиняемый)
+const plat=new THREE.MeshStandardMaterial({color:0x3a2c1c,roughness:.9});
+[[-2.9,0.9],[2.9,0.9],[-2.9,2.4],[2.9,2.4]].forEach(d=>{
+  const p=new THREE.Mesh(new THREE.BoxGeometry(2.2,0.45,1.0),plat); p.position.set(d[0],0.225,d[1]); p.receiveShadow=true; p.castShadow=true; scene.add(p);
+});
+// столы для обвинения/защиты (по бокам)
+const sideDeskMat=new THREE.MeshStandardMaterial({color:0x4a3520,roughness:.9});
+[[-2.9,1.3],[2.9,1.3]].forEach(d=>{
+  const t=new THREE.Mesh(new THREE.BoxGeometry(2.0,0.08,0.7),sideDeskMat); t.position.set(d[0],1.1,d[1]); t.castShadow=true; scene.add(t);
+});
+
+const cams={
+  wide:{pos:[0,3.8,8.8],look:[0,1.8,-1.2]},
+  judge:{pos:[0,2.4,2.8],look:[0,2.0,-4.85]},
+  pro:{pos:[-4.6,2.4,4.2],look:[-2.9,2.0,0.9]},
+  def:{pos:[4.6,2.4,4.2],look:[2.9,2.0,0.9]},
+  vict:{pos:[-4.4,2.2,5.2],look:[-2.9,2.0,2.4]},
+  doc:{pos:[0,1.6,2.6],look:[0,4.2,-5.7]},
+  trib:{pos:[0,2.4,4.8],look:[0,1.8,-0.4]},
+};
+const CAM_LABEL={wide:"Обзор",judge:"Судья",pro:"Прокурор",def:"Защитник",vict:"Потерпевший",doc:"Документы",sec:"Секретарь",trib:"Трибуна"};
+const sel=document.getElementById('camsel');
+for(const k in cams){const o=document.createElement('option');o.value=k;o.textContent=CAM_LABEL[k]||k;sel.appendChild(o);}
+function setCam(k){const c=cams[k]||cams.wide;camera.position.set(...c.pos);camera.lookAt(...c.look);}
+function tweenCam(k){const c=cams[k]||cams.wide;const from=camera.position.clone();const t0=performance.now();
+  function f(now){const t=Math.min(1,(now-t0)/900);const e=1-Math.pow(1-t,3);
+    camera.position.lerpVectors(from,new THREE.Vector3(...c.pos),e);
+    if(t<1)requestAnimationFrame(f);else camera.lookAt(...c.look);}
+  requestAnimationFrame(f);setTimeout(()=>camera.lookAt(...c.look),920);}
+
+// ---- Движение выступающего к трибуне + жесты ----
+let speakerKey=null; let speakTime=0;
+const mover={t0:0,dur:0,from:null,to:null,key:null};
+function moveRole(key,to,dur){
+  const r=roles[key]; if(!r)return;
+  mover.from=r.position.clone(); mover.to=to.clone(); mover.t0=performance.now(); mover.dur=dur||1600; mover.key=key;
+}
+function settleMove(){ mover.key=null; }
+function updateMover(now){
+  if(!mover.key)return;
+  const t=Math.min(1,(now-mover.t0)/mover.dur); const e=1-Math.pow(1-t,3);
+  roles[mover.key].position.lerpVectors(mover.from,mover.to,e);
+  if(t>=1) settleMove();
+}
+function startSpeech(ev){
+  const map={ "Прокурор":"pro","Защитник":"def","Потерпевший":"vict","Обвиняемый":"def2","Эксперт":"def","Секретарь":"sec","Судья":"judge" };
+  const k=map[ev.speaker]||null;
+  // гасим прошлого
+  for(const key in roles){ const p=roles[key].person; if(p.bubble)p.bubble.visible=false; }
+  if(k && k!=="judge" && k!=="sec"){
+    moveRole(k,tribStand,1500); speakerKey=k; speakTime=performance.now();
+  } else { speakerKey=k; }
+  // bubble у говорящего
+  if(k && roles[k].person.bubble){ setBubbleText(roles[k].person, ev.text); roles[k].person.bubble.visible=true; }
+}
+function endSpeech(key){ if(key&&roles[key]){ roles[key].person.bubble.visible=false; if(key!=="judge"&&key!=="sec"){ moveRole(key,roles[key].home,1900);} } speakerKey=null; }
+
+function playEvent(ev){
+  document.getElementById('speaker').textContent=ev.speaker;
+  document.getElementById('speech').textContent=ev.text;
+  document.getElementById('stage').textContent=["Открытие заседания","Ходатайства","Исследование доказательств","Допросы","Прения"][Math.min(step.i,4)];
+  board.draw(document.getElementById('stage').textContent, ev.speaker);
+  tweenCam(ev.camera);
+  for(const k in roles){ roles[k].scale.setScalar(1); const m={"pro":"Прокурор","def":"Защитник","vict":"Потерпевший","def2":"Обвиняемый","judge":"Судья","sec":"Секретарь"}; if(ev.speaker===m[k]) roles[k].scale.setScalar(1.08); }
+  // движение говорящего к трибуне + панель речи над ним
+  const map={ "Прокурор":"pro","Защитник":"def","Потерпевший":"vict","Обвиняемый":"def2","Эксперт":"def","Секретарь":"sec","Судья":"judge" };
+  for(const key in roles){ if(roles[key].person.bubble)roles[key].person.bubble.visible=false; }
+  const k=map[ev.speaker];
+  activeBub=ev.speaker;
+  if(k && k!=="judge" && k!=="sec"){ moveRole(k,tribStand,1500);
+    setTimeout(()=>{ activeBub=null; if(roles[k].person.bubble)roles[k].person.bubble.visible=false; moveRole(k,roles[k].home,1700); },2200);
+  } else {
+    setTimeout(()=>{ activeBub=null; },2200);
+  }
+  if(k && roles[k].person.bubble){ setBubbleText(roles[k].person, ev.text); }
+}
+
+document.getElementById('next').onclick=()=>{ playEvent(EVENTS[step.i%EVENTS.length]); step.i++; };
+
+// --- Python-мост (WS) — живой прогон ядра ---
+function connectBridge(){
+  const host="ws://"+location.hostname+":8897/ws";
+  try{
+    const ws=new WebSocket(host);
+    ws.onopen=()=>document.getElementById('stat').textContent='Симуляция идёт';
+    ws.onmessage=(m)=>{ try{ const ev=JSON.parse(m.data); applyPythonEvent(ev); }catch(e){} };
+    ws.onerror=()=>document.getElementById('stat').textContent='соединение прервано';
+    ws.onclose=()=>{ setTimeout(connectBridge,3000); };
+  }catch(e){ document.getElementById('stat').textContent='ожидание'; }
+}
+function applyPythonEvent(ev){
+  if(ev.speaker) document.getElementById('speaker').textContent=ev.speaker;
+  if(ev.text){ document.getElementById('speech').textContent=ev.text; }
+  if(ev.stage){ document.getElementById('stage').textContent=ev.stage; board.draw(ev.stage, ev.speaker||'Судья'); }
+  if(ev.camera){ tweenCam(ev.camera); }
+  if(ev.speaker){
+    const map={"Прокурор":"pro","Защитник":"def","Потерпевший":"vict","Обвиняемый":"def2","Эксперт":"def","Секретарь":"sec","Судья":"judge"};
+    for(const key in roles){ if(roles[key].person.bubble)roles[key].person.bubble.visible=false; }
+    const k=map[ev.speaker];
+    if(k){ activeBub=ev.speaker; if(k!=="judge"&&k!=="sec") moveRole(k,tribStand,1400); }
+    setTimeout(()=>{activeBub=null; if(k&&k!=="judge"&&k!=="sec")moveRole(k,roles[k].home,1700);},2600);
+  }
+  if(ev.doc){ /* подсветка экрана */ }
+}
+setTimeout(connectBridge,900);
+
+const MAP_KEYS={"Прокурор":"pro","Защитник":"def","Потерпевший":"vict","Обвиняемый":"def2","Эксперт":"def","Секретарь":"sec","Судья":"judge"};
+let activeBub=null;
+function activeKey(){ return activeBub?MAP_KEYS[activeBub]:null; }
+function animate(){
+  requestAnimationFrame(animate);
+  const now=performance.now();
+  updateMover(now);
+  const ak=activeKey();
+  // жесты говорящего (руки машут)
+  let anyMoving=false;
+  if(ak){
+    const p=roles[ak]&&roles[ak].person;
+    if(p && p.arms){ const s=Math.sin(now/260)*0.4; anyMoving=true;
+      if(ak==="judge"){ p.arms[0].rotation.z=s*0.15; p.arms[1].rotation.z=-s*0.15; }
+      else { p.arms[0].rotation.z=s*0.6; p.arms[1].rotation.z=-s*0.45; }
+    }
+  }
+  if(!anyMoving || !ak){ for(const key in roles){ const p=roles[key].person; if(p.arms){p.arms[0].rotation.z=0;p.arms[1].rotation.z=0;} } }
+  // панель (bubble) у говорящего
+  if(ak){
+    const k=ak; if(k&&roles[k].person.bubble){ roles[k].person.bubble.visible=true; roles[k].person.bubble.position.y=2.5+Math.sin(now/400)*0.06; }
+  }
+  renderer.render(scene,camera);
+}
+animate();
+setCam('wide'); playEvent(EVENTS[0]);
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+</script></body></html>
