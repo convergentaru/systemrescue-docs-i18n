@@ -1,0 +1,23 @@
+# systemd --user: наблюдение за каталогом входящих через bin/ocr-pipeline.
+# Установка:
+#   mkdir -p ~/.config/systemd/user
+#   cp examples/ocr-pipeline-watch.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ocr-pipeline-watch.service
+#   journalctl --user -u ocr-pipeline-watch.service -f
+#
+# Результаты: ~/OCR/out/*_OCR.pdf + .txt + .json; сомнительные — ~/OCR/review/.
+# Исходники в inbox не изменяются (--mode keep).
+
+[Unit]
+Description=OCR pipeline watcher (rus+eng, PDF/A, review)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/home/oleg/projects/ocr-pipeline/bin/ocr-pipeline --watch /home/oleg/OCR/inbox/PDF
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target

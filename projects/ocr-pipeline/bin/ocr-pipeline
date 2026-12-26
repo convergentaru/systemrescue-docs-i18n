@@ -1,0 +1,763 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+ocr-pipeline — MVP OCR-конвейер (OCRmyPDF + Tesseract, локально, без root).
+
+Что делает:
+  * берёт PDF и изображения (PDF, PNG, JPEG, TIFF, BMP), рекурсивно по каталогам;
+  * результат кладёт в отдельный OUT-каталог (по умолчанию ~/OCR/out):
+      <имя>_OCR.pdf   — поисковый PDF/PDF-A-2b;
+      <имя>_OCR.txt   — sidecar с распознанным текстом;
+      <имя>_OCR.json  — манифест (метрики, сущности, предупреждения);
+  * исходники НЕ трогает (по умолчанию --mode keep; move/delete — по явному флагу);
+  * сомнительные документы кладёт в REVIEW (низкое качество: мало текста,
+    пустой текст, низкая доля слов из русского словаря, мало кириллицы);
+  * ошибки — в FAILED (json + хвост лога);
+  * ведёт SQLite-состояние по SHA-256: повторно то же содержимое не обрабатывает;
+  * умеет следить за каталогом (--watch): inotifywait, если есть, иначе опрос.
+
+Зависимости: ocrmypdf, tesseract (+rus, +eng), poppler-utils (pdffonts, pdftotext,
+pdfinfo), ghostscript (для PDF/A). Словарь ru_RU: /usr/share/hunspell/ru_RU.dic
+(если нет — оценка known_share отключается, ревью работает по остальным критериям).
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+
+PROG = "ocr-pipeline"
+EXTS = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+SCHEMA = "ocr-pipeline/manifest/v1"
+DICT_PATHS = [
+    "/usr/share/hunspell/ru_RU.dic", "/usr/share/myspell/dicts/ru_RU.dic",
+    "/usr/share/hunspell/en_US.dic", "/usr/share/myspell/dicts/en_US.dic",
+]
+ENDINGS = ("ями", "ами", "ого", "его", "ому", "ему", "ыми", "ими", "ая", "яя", "ое", "ее",
+           "ые", "ие", "ой", "ей", "ом", "ем", "ого", "ую", "юю", "ых", "их", "ов", "ев",
+           "ам", "ям", "ах", "ях", "а", "я", "ы", "и", "у", "ю", "е", "о", "ь", "й")
+
+_print_lock = threading.Lock()
+_index_lock = threading.Lock()
+_dict_lock = threading.Lock()
+_DICT = None
+_DICT_STATE = "uninitialized"
+
+
+def log(msg):
+    with _print_lock:
+        print(f"{datetime.now():%Y-%m-%d %H:%M:%S} [{PROG}] {msg}", file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------- утилиты файлов
+def sha256_file(path, chunk=4 * 1024 * 1024):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def have_cmd(name):
+    return shutil.which(name) is not None
+
+
+def run_cmd(cmd, timeout=None):
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, timeout=timeout)
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timeout {timeout}s: {' '.join(cmd)}"
+    except FileNotFoundError:
+        return 127, "", f"not found: {cmd[0]}"
+
+
+def pdf_pages(path):
+    rc, out, _ = run_cmd(["pdfinfo", str(path)], timeout=120)
+    if rc == 0:
+        m = re.search(r"^Pages:\s+(\d+)", out, re.M)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def pdf_has_text(path):
+    """True, если у PDF уже есть извлекаемый текстовый слой (первые 3 страницы)."""
+    if path.suffix.lower() != ".pdf":
+        return False
+    if have_cmd("pdftotext"):
+        rc, out, _ = run_cmd(["pdftotext", "-f", "1", "-l", "3", "-q", str(path), "-"], timeout=120)
+        if rc == 0 and out.strip():
+            return True
+    if have_cmd("pdffonts"):
+        rc, out, _ = run_cmd(["pdffonts", str(path)], timeout=120)
+        if rc == 0 and len([l for l in out.splitlines() if l.strip()]) >= 3:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- словарь ru_RU
+def load_dictionary():
+    global _DICT, _DICT_STATE
+    with _dict_lock:
+        if _DICT_STATE != "uninitialized":
+            return _DICT
+        words = set()
+        for p in DICT_PATHS:
+            if not os.path.exists(p):
+                continue
+            try:
+                with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                    f.readline()  # первая строка .dic — число слов
+                    for line in f:
+                        w = line.split("/", 1)[0].strip().lower()
+                        if w and not w.startswith("\u0000"):
+                            words.add(w)
+            except OSError:
+                continue
+        _DICT = words if words else None
+        _DICT_STATE = "loaded" if words else "missing"
+        if os.environ.get("OCR_PIPELINE_DEBUG"):
+            log(f"словарь ru_RU: {len(words) if words else 0} записей ({_DICT_STATE})")
+        return _DICT
+
+
+def word_known(word, dic):
+    w = word.lower().strip("-")
+    if not w:
+        return True
+    if w in dic:
+        return True
+    for e in ENDINGS:
+        if w.endswith(e) and len(w) - len(e) >= 3:
+            if w[: len(w) - len(e)] in dic:
+                return True
+    return False
+
+
+# ---------------------------------------------------------------- анализ текста
+def validate_inn(num):
+    if len(num) == 10:
+        w = [2, 4, 10, 3, 5, 9, 4, 6, 8]
+        c = sum(int(num[i]) * w[i] for i in range(9)) % 11 % 10
+        return c == int(num[9])
+    if len(num) == 12:
+        w1 = [7, 2, 4, 10, 3, 5, 9, 4, 6, 8]
+        w2 = [3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8]
+        c1 = sum(int(num[i]) * w1[i] for i in range(10)) % 11 % 10
+        c2 = sum(int(num[i]) * w2[i] for i in range(11)) % 11 % 10
+        return c1 == int(num[10]) and c2 == int(num[11])
+    return False
+
+
+def validate_ogrn(num):
+    if len(num) == 13:
+        return int(num[:12]) % 11 % 10 == int(num[12])
+    if len(num) == 15:
+        return int(num[:14]) % 13 % 10 == int(num[14])
+    return False
+
+
+def validate_snils(num):
+    d = re.sub(r"\D", "", num)
+    if len(d) != 11:
+        return False
+    s = sum(int(d[i]) * (9 - i) for i in range(9))
+    if s < 100:
+        ctrl = s
+    elif s in (100, 101):
+        ctrl = 0
+    else:
+        ctrl = s % 101
+        if ctrl == 100:
+            ctrl = 0
+    return ctrl == int(d[9:11])
+
+
+def extract_entities(text):
+    """Находит даты, суммы и реквизиты; проверяет контрольные суммы у подписанных реквизитов."""
+    res = {"dates": [], "amounts": [], "inn": [], "ogrn": [], "kpp": [], "snils": [], "bik": [],
+           "invalid": []}
+    for m in re.finditer(r"\b(\d{1,2})[./](\d{1,2})[./](\d{4})\b", text):
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= d <= 31 and 1 <= mo <= 12 and 1900 <= y <= 2100:
+            res["dates"].append(m.group(0))
+    for m in re.finditer(r"\b\d{1,3}(?:[ \u00a0]\d{3})+(?:[.,]\d{2})?\s?(?:руб|рублей|₽|RUB)?", text):
+        res["amounts"].append(m.group(0).strip())
+
+    def labelled(label, pattern):
+        for m in re.finditer(rf"(?i)\b{label}\b[^\d]{{0,12}}(\d[\d\s]{{7,22}})", text):
+            num = re.sub(r"\D", "", m.group(1))
+            if 8 <= len(num) <= 16:
+                yield num
+
+    for num in labelled(r"ИНН", None):
+        ok = validate_inn(num)
+        res["inn"].append({"value": num, "valid": ok})
+        if not ok:
+            res["invalid"].append({"type": "ИНН", "value": num})
+    for num in labelled(r"ОГРН(?:ИП)?", None):
+        ok = validate_ogrn(num)
+        res["ogrn"].append({"value": num, "valid": ok})
+        if not ok:
+            res["invalid"].append({"type": "ОГРН", "value": num})
+    for m in re.finditer(r"(?i)\bКПП\b[^\d]{0,12}(\d{9})", text):
+        res["kpp"].append(m.group(1))
+    for num in labelled(r"СНИЛС", None):
+        ok = validate_snils(num)
+        res["snils"].append({"value": num, "valid": ok})
+        if not ok:
+            res["invalid"].append({"type": "СНИЛС", "value": num})
+    for m in re.finditer(r"(?i)\bБИК\b[^\d]{0,12}(\d{9})", text):
+        res["bik"].append(m.group(1))
+
+    # компактность: даты/суммы — первые 5 + счётчик
+    res["dates_count"] = len(res["dates"])
+    res["amounts_count"] = len(res["amounts"])
+    res["dates"] = res["dates"][:5]
+    res["amounts"] = res["amounts"][:5]
+    return res
+
+
+def analyze_text(text, pages, lang):
+    t = text.strip()
+    letters = re.findall(r"[A-Za-zА-Яа-яЁё]", t)
+    words = re.findall(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]{1,}", t)
+    cyr = re.findall(r"[А-Яа-яЁё]", t)
+    n_letters = len(letters)
+    n_words = len(words)
+    cyr_share = (len(cyr) / n_letters) if n_letters else 0.0
+    dic = load_dictionary()
+    if dic and n_words:
+        known = sum(1 for w in words if word_known(w, dic))
+        known_share = known / n_words
+    else:
+        known_share = None
+
+    reasons = []
+    if not t:
+        reasons.append("пустой текст")
+    else:
+        if n_letters < 80 * max(1, pages):
+            reasons.append("мало текста (< 80 симв./стр.)")
+        if n_words >= 15 and known_share is not None and known_share < 0.60:
+            reasons.append(f"низкая доля известных слов ({known_share:.2f} < 0.60)")
+        if n_words >= 20 and cyr_share < 0.20 and "rus" in lang:
+            reasons.append(f"мало кириллицы ({cyr_share:.2f})")
+
+    return {
+        "chars": len(t),
+        "letters": n_letters,
+        "words": n_words,
+        "cyrillic_share": round(cyr_share, 4),
+        "known_share": None if known_share is None else round(known_share, 4),
+        "confidence": None if known_share is None else round(known_share, 4),
+        "review_reasons": reasons,
+    }
+
+
+# ---------------------------------------------------------------- состояние (SQLite)
+def db_open(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(path), timeout=60)
+    con.execute("""CREATE TABLE IF NOT EXISTS documents (
+        sha256 TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        source_size INTEGER,
+        pages INTEGER,
+        status TEXT NOT NULL,
+        output_pdf TEXT,
+        output_txt TEXT,
+        manifest TEXT,
+        confidence REAL,
+        known_share REAL,
+        chars INTEGER,
+        words INTEGER,
+        lang TEXT,
+        output_type TEXT,
+        duration_ms INTEGER,
+        updated_at TEXT NOT NULL,
+        error TEXT,
+        reasons TEXT
+    )""")
+    con.commit()
+    return con
+
+
+def db_get(con, sha):
+    cur = con.execute("SELECT status, output_pdf FROM documents WHERE sha256=?", (sha,))
+    return cur.fetchone()
+
+
+def db_put(con, row):
+    con.execute("""INSERT INTO documents (sha256, source, source_size, pages, status,
+        output_pdf, output_txt, manifest, confidence, known_share, chars, words, lang,
+        output_type, duration_ms, updated_at, error, reasons)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(sha256) DO UPDATE SET
+          source=excluded.source, source_size=excluded.source_size, pages=excluded.pages,
+          status=excluded.status, output_pdf=excluded.output_pdf, output_txt=excluded.output_txt,
+          manifest=excluded.manifest, confidence=excluded.confidence,
+          known_share=excluded.known_share, chars=excluded.chars, words=excluded.words,
+          lang=excluded.lang, output_type=excluded.output_type, duration_ms=excluded.duration_ms,
+          updated_at=excluded.updated_at, error=excluded.error, reasons=excluded.reasons""",
+             (row["sha256"], row["source"], row.get("source_size"), row.get("pages"),
+              row["status"], row.get("output_pdf"), row.get("output_txt"), row.get("manifest"),
+              row.get("confidence"), row.get("known_share"), row.get("chars"), row.get("words"),
+              row.get("lang"), row.get("output_type"), row.get("duration_ms"),
+              datetime.now().isoformat(timespec="seconds"), row.get("error"), row.get("reasons")))
+    con.commit()
+
+
+# ---------------------------------------------------------------- индексы
+def index_append(path, header, row):
+    with _index_lock:
+        new = not path.exists() or path.stat().st_size == 0
+        with open(path, "a", encoding="utf-8") as f:
+            if new:
+                f.write("\t".join(header) + "\n")
+            f.write("\t".join("" if c is None else str(c).replace("\t", " ").replace("\n", " ")
+                              for c in row) + "\n")
+
+
+# ---------------------------------------------------------------- конвейер
+class Pipeline:
+    def __init__(self, args):
+        self.args = args
+        self.out = Path(args.out).expanduser().resolve()
+        self.review = Path(args.review).expanduser().resolve()
+        self.failed = Path(args.failed).expanduser().resolve()
+        self.state_path = Path(args.state).expanduser().resolve()
+        for d in (self.out, self.review, self.failed):
+            d.mkdir(parents=True, exist_ok=True)
+        self.con = db_open(self.state_path)
+        self.out_index = self.out / "index.tsv"
+        self.review_index = self.review / "index.tsv"
+        self.failed_index = self.failed / "index.tsv"
+        self.hdr = ["updated_at", "status", "confidence", "known_share", "chars", "pages",
+                    "duration_ms", "source", "output_pdf", "reasons"]
+
+    # -- отбор файлов
+    def is_candidate(self, path):
+        name = path.name
+        if path.suffix.lower() not in EXTS:
+            return False
+        if self.args.suffix and f"{self.args.suffix}." in name:
+            return False
+        try:
+            rp = path.resolve()
+        except OSError:
+            return False
+        for d in (self.out, self.review, self.failed):
+            try:
+                rp.relative_to(d)
+                return False
+            except ValueError:
+                pass
+        return True
+
+    # -- основной обработчик одного файла
+    def process(self, path):
+        src = Path(path).resolve()
+        name = src.name
+        stem = src.stem
+        suffix = self.args.suffix
+        if not self.is_candidate(src):
+            return None
+
+        if not self.args.force and src.suffix.lower() == ".pdf" and pdf_has_text(src):
+            log(f"Пропуск (в PDF уже есть текст): {src}")
+            return {"status": "skipped", "path": str(src)}
+
+        sha = sha256_file(src)
+        rec = db_get(self.con, sha)
+        if rec and not self.args.force and rec[0] in ("done", "review", "failed"):
+            log(f"Пропуск (уже обработан, статус {rec[0]}): {src}")
+            return {"status": "skipped", "path": str(src), "sha256": sha}
+
+        pages = pdf_pages(src) if src.suffix.lower() == ".pdf" else 1
+        t0 = time.time()
+
+        out_pdf = self.out / f"{stem}{suffix}.pdf"
+        out_txt = self.out / f"{stem}{suffix}.txt"
+        out_json = self.out / f"{stem}{suffix}.json"
+        if out_pdf.exists() and not self.args.force:
+            ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+            out_pdf = self.out / f"{stem}{suffix}.{ts}.pdf"
+            out_txt = self.out / f"{stem}{suffix}.{ts}.txt"
+            out_json = self.out / f"{stem}{suffix}.{ts}.json"
+
+        base = [src, sha, pages]
+        warnings = []
+
+        def invoke(otype):
+            cmd = ["ocrmypdf", "-q", "-l", self.args.lang, "--output-type", otype,
+                   "--skip-text"]
+            if self.args.rotate:
+                cmd += ["--rotate-pages"]
+            if self.args.deskew:
+                cmd += ["--deskew"]
+            if self.args.jobs and self.args.jobs > 0:
+                cmd += ["-j", str(self.args.jobs)]
+            if self.args.sidecar:
+                cmd += ["--sidecar", str(out_txt)]
+            if self.args.image_dpi and src.suffix.lower() in IMAGE_EXTS:
+                cmd += ["--image-dpi", str(self.args.image_dpi)]
+            if self.args.ocr_engine:
+                cmd += ["--ocr-engine", self.args.ocr_engine]
+            if self.args.extra_args:
+                cmd += self.args.extra_args
+            cmd += [str(src), str(out_pdf)]
+            return run_cmd(cmd)
+
+        rc, stdout, stderr = invoke(self.args.output_type)
+        used_type = self.args.output_type
+        if rc not in (0, 6) and used_type in ("pdfa", "auto"):
+            # PDF/A не получился (например, гигантский том или каприз ghostscript) —
+            # пробуем обычный поисковый PDF и фиксируем предупреждение.
+            log(f"PDF/A не удался (код {rc}), повтор как обычный PDF: {src}")
+            warnings.append(f"pdfa_fallback: код {rc}")
+            for f in (out_pdf, out_txt):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+            rc, stdout, stderr = invoke("pdf")
+            used_type = "pdf"
+
+        dur_ms = int((time.time() - t0) * 1000)
+
+        if rc not in (0, 6):
+            err = (stderr or stdout or "").strip()[-2000:]
+            fdir = self.failed / f"{stem}{suffix}"
+            fdir.mkdir(parents=True, exist_ok=True)
+            (fdir / "error.log").write_text(err or f"exit code {rc}", encoding="utf-8")
+            man = {"schema": SCHEMA, "source": str(src), "source_sha256": sha,
+                   "pages": pages, "lang": self.args.lang, "output_type": used_type,
+                   "status": "failed", "error": err, "duration_ms": dur_ms,
+                   "updated_at": datetime.now().isoformat(timespec="seconds")}
+            (fdir / "manifest.json").write_text(json.dumps(man, ensure_ascii=False, indent=2),
+                                                 encoding="utf-8")
+            for f in (out_pdf, out_txt):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+            db_put(self.con, {"sha256": sha, "source": str(src), "source_size": src.stat().st_size,
+                              "pages": pages, "status": "failed", "duration_ms": dur_ms,
+                              "lang": self.args.lang, "output_type": used_type, "error": err[:500]})
+            index_append(self.failed_index, self.hdr,
+                         [datetime.now().isoformat(timespec="seconds"), "failed", "", "", "", pages,
+                          dur_ms, str(src), str(fdir / "manifest.json"), err[:200]])
+            log(f"ОШИБКА (код {rc}): {src} -> {fdir}")
+            return {"status": "failed", "path": str(src), "sha256": sha, "error": err[:300]}
+
+        if rc == 6:
+            log(f"Пропуск (OCRmyPDF: текст уже есть): {src}")
+            db_put(self.con, {"sha256": sha, "source": str(src), "source_size": src.stat().st_size,
+                              "pages": pages, "status": "skipped", "lang": self.args.lang,
+                              "output_type": used_type, "duration_ms": dur_ms})
+            return {"status": "skipped", "path": str(src), "sha256": sha}
+
+        # --- успех OCR: анализ результата
+        txt = ""
+        if out_txt.exists():
+            try:
+                txt = out_txt.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                txt = ""
+        if not txt and self.args.sidecar and have_cmd("pdftotext"):
+            rc2, o2, _ = run_cmd(["pdftotext", str(out_pdf), "-"], timeout=300)
+            if rc2 == 0:
+                txt = o2
+                out_txt.write_text(txt, encoding="utf-8")
+
+        qa = analyze_text(txt, pages or 1, self.args.lang)
+        ents = extract_entities(txt) if txt else extract_entities("")
+        reasons = list(qa["review_reasons"])
+        if ents.get("invalid"):
+            warnings.append("invalid_requisites: " +
+                            ", ".join(f"{x['type']} {x['value']}" for x in ents["invalid"][:5]))
+        status = "review" if reasons else "done"
+
+        man = {
+            "schema": SCHEMA,
+            "source": str(src),
+            "source_name": name,
+            "source_sha256": sha,
+            "source_size": src.stat().st_size,
+            "pages": pages,
+            "lang": self.args.lang,
+            "output_type": used_type,
+            "duration_ms": dur_ms,
+            "engine": "OCRmyPDF + Tesseract",
+            "status": status,
+            "chars": qa["chars"],
+            "letters": qa["letters"],
+            "words": qa["words"],
+            "cyrillic_share": qa["cyrillic_share"],
+            "known_share": qa["known_share"],
+            "confidence": qa["confidence"],
+            "review_reasons": reasons,
+            "entities": ents,
+            "warnings": warnings,
+            "outputs": {"pdf": str(out_pdf), "txt": str(out_txt) if out_txt.exists() else None,
+                        "manifest": str(out_json)},
+            "updated_at": datetime.now().isoformat(timespec="seconds"),
+        }
+
+        if status == "review":
+            rdir = self.review / f"{stem}{suffix}"
+            rdir.mkdir(parents=True, exist_ok=True)
+            for f in (out_pdf, out_txt):
+                if f.exists():
+                    shutil.move(str(f), str(rdir / f.name))
+            man["outputs"] = {
+                "pdf": str(rdir / out_pdf.name) if (rdir / out_pdf.name).exists() else None,
+                "txt": str(rdir / out_txt.name) if (rdir / out_txt.name).exists() else None,
+                "manifest": str(rdir / "manifest.json"),
+            }
+            (rdir / "manifest.json").write_text(json.dumps(man, ensure_ascii=False, indent=2),
+                                                encoding="utf-8")
+            md = [f"# На проверку: {name}", "",
+                  f"- исходник: `{src}`",
+                  f"- страниц: {pages}",
+                  f"- символов: {qa['chars']}, слов: {qa['words']}",
+                  f"- доля известных слов: {qa['known_share']}",
+                  f"- доля кириллицы: {qa['cyrillic_share']}",
+                  f"- файлы: `{rdir / out_pdf.name}`, `{rdir / out_txt.name}`, `manifest.json`",
+                  "", "## Причины ревью", ""]
+            md += [f"- {r}" for r in reasons]
+            if warnings:
+                md += ["", "## Предупреждения", ""] + [f"- {w}" for w in warnings]
+            md += ["", "## Что сделать", "",
+                   "1. Открыть PDF и сверить текст (или открыть `.txt`).",
+                   "2. Если текст в порядке — перенести папку в `out/` (или пометить вручную).",
+                   "3. Если нет — пересканировать/перефотографировать с лучшим качеством или",
+                   "   обработать другим движком (RapidOCR/PaddleOCR — см. ТЗ, P2).",
+                   ""]
+            (rdir / "REVIEW.md").write_text("\n".join(md), encoding="utf-8")
+            index_append(self.review_index, self.hdr,
+                         [datetime.now().isoformat(timespec="seconds"), "review",
+                          qa["confidence"], qa["known_share"], qa["chars"], pages, dur_ms,
+                          str(src), str(rdir / out_pdf.name), "; ".join(reasons)])
+            log(f"REVIEW ({'; '.join(reasons)}): {src} -> {rdir}")
+        else:
+            out_json.write_text(json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")
+            index_append(self.out_index, self.hdr,
+                         [datetime.now().isoformat(timespec="seconds"), "done", qa["confidence"],
+                          qa["known_share"], qa["chars"], pages, dur_ms, str(src), str(out_pdf),
+                          ""])
+            log(f"Готово ({dur_ms} мс, симв. {qa['chars']}, known {qa['known_share']}): {src}")
+
+        db_put(self.con, {
+            "sha256": sha, "source": str(src), "source_size": src.stat().st_size,
+            "pages": pages, "status": status,
+            "output_pdf": man["outputs"]["pdf"], "output_txt": man["outputs"]["txt"],
+            "manifest": man["outputs"]["manifest"],
+            "confidence": qa["confidence"], "known_share": qa["known_share"],
+            "chars": qa["chars"], "words": qa["words"], "lang": self.args.lang,
+            "output_type": used_type, "duration_ms": dur_ms,
+            "reasons": "; ".join(reasons) or None,
+        })
+
+        if self.args.mode == "move":
+            dst_dir = self.out / "done"
+            dst_dir.mkdir(exist_ok=True)
+            shutil.move(str(src), str(dst_dir / name))
+        elif self.args.mode == "delete":
+            try:
+                src.unlink()
+            except OSError as e:
+                warnings.append(f"delete_failed: {e}")
+
+        return {"status": status, "path": str(src), "sha256": sha,
+                "confidence": qa["confidence"], "reasons": reasons, "duration_ms": dur_ms}
+
+    # -- обход путей
+    def collect(self, paths):
+        files = []
+        for p in paths:
+            p = Path(p).expanduser()
+            if p.is_dir():
+                for root, dirs, fnames in os.walk(p):
+                    dirs[:] = sorted(d for d in dirs
+                                     if d not in ("done", "failed", "review")
+                                     and not d.startswith("."))
+                    for fn in sorted(fnames):
+                        f = Path(root) / fn
+                        if self.is_candidate(f):
+                            files.append(f)
+            elif p.is_file():
+                if self.is_candidate(p):
+                    files.append(p)
+            else:
+                log(f"Нет такого пути: {p}")
+        return files
+
+    def run_paths(self, paths):
+        files = self.collect(paths)
+        if not files:
+            log("Файлов для обработки не найдено.")
+            return 0, 0, 0
+
+        if self.args.min_age and self.args.min_age > 0:
+            now = time.time()
+            files = [f for f in files if now - f.stat().st_mtime >= self.args.min_age]
+
+        workers = max(1, self.args.workers)
+        if workers > 1 and len(files) > 1:
+            log(f"Файлов: {len(files)}, воркеров: {workers}")
+            results = []
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = [ex.submit(self.process, f) for f in files]
+                for fu in futs:
+                    try:
+                        r = fu.result()
+                        if r:
+                            results.append(r)
+                    except Exception as e:  # noqa: BLE001
+                        log(f"Исключение в обработчике: {e}")
+                        results.append({"status": "failed", "error": str(e)})
+        else:
+            results = []
+            for i, f in enumerate(files, 1):
+                vlog = os.environ.get("OCR_PIPELINE_DEBUG")
+                if vlog:
+                    log(f"[{i}/{len(files)}] {f.name}")
+                r = self.process(f)
+                if r:
+                    results.append(r)
+        done = sum(1 for r in results if r.get("status") == "done")
+        review = sum(1 for r in results if r.get("status") == "review")
+        failed = sum(1 for r in results if r.get("status") == "failed")
+        skipped = sum(1 for r in results if r.get("status") == "skipped")
+        log(f"Итог: готово {done}, review {review}, ошибок {failed}, пропущено {skipped}")
+        return done, review, failed
+
+    def watch(self, directory):
+        d = Path(directory).expanduser().resolve()
+        if not d.is_dir():
+            log(f"Нет каталога: {d}")
+            return 1
+        log(f"Наблюдаю за {d} (lang={self.args.lang}, out={self.out})")
+        self.run_paths([d])
+        min_age = self.args.min_age if self.args.min_age is not None else 10
+        self.args.min_age = min_age
+        if have_cmd("inotifywait"):
+            log("Режим: inotifywait")
+            proc = subprocess.Popen(["inotifywait", "-m", "-r", "-q", "-e", "close_write",
+                                     "-e", "moved_to", "--format", "%w%f", str(d)],
+                                    stdout=subprocess.PIPE, text=True)
+            try:
+                for line in proc.stdout:
+                    f = Path(line.strip())
+                    if f.is_file():
+                        self.process(f)
+            except KeyboardInterrupt:
+                proc.terminate()
+            return 0
+        log(f"inotifywait не установлен — опрос каждые {self.args.poll_interval} с")
+        try:
+            while True:
+                time.sleep(self.args.poll_interval)
+                self.run_paths([d])
+        except KeyboardInterrupt:
+            return 0
+
+
+# ---------------------------------------------------------------- CLI
+def parse_args(argv):
+    ap = argparse.ArgumentParser(
+        prog=PROG,
+        description="MVP OCR-конвейер: OCRmyPDF + Tesseract, результаты в отдельный OUT.")
+    ap.add_argument("paths", nargs="*", help="файлы и/или каталоги для обработки")
+    ap.add_argument("--out", default=os.environ.get("OCR_OUT", str(Path.home() / "OCR" / "out")),
+                    help="каталог результатов (по умолчанию ~/OCR/out)")
+    ap.add_argument("--review", default=os.environ.get("OCR_REVIEW", str(Path.home() / "OCR" / "review")),
+                    help="каталог сомнительных документов (по умолчанию ~/OCR/review)")
+    ap.add_argument("--failed", default=os.environ.get("OCR_FAILED", str(Path.home() / "OCR" / "failed")),
+                    help="каталог ошибок (по умолчанию ~/OCR/failed)")
+    ap.add_argument("--state", default=os.environ.get("OCR_STATE", str(Path.home() / "OCR" / "state" / "ocr.db")),
+                    help="SQLite-база состояния (по умолчанию ~/OCR/state/ocr.db)")
+    ap.add_argument("-l", "--lang", default="rus+eng", help="языки tesseract (по умолчанию rus+eng)")
+    ap.add_argument("--output-type", default="pdfa", choices=["pdfa", "pdf", "auto"],
+                    help="тип выходного PDF (по умолчанию pdfa = PDF/A-2b; при сбое — откат на pdf)")
+    ap.add_argument("--suffix", default="_OCR", help="суффикс результата (по умолчанию _OCR)")
+    ap.add_argument("--mode", default="keep", choices=["keep", "move", "delete"],
+                    help="что делать с исходником после успеха (по умолчанию keep)")
+    ap.add_argument("--force", action="store_true", help="обрабатывать заново (игнорировать state/текст)")
+    ap.add_argument("--no-sidecar", dest="sidecar", action="store_false",
+                    help="не создавать .txt рядом с PDF")
+    ap.set_defaults(sidecar=True)
+    ap.add_argument("--image-dpi", type=int, default=None, help="DPI для картинок без DPI")
+    ap.add_argument("--ocr-engine", default=None, choices=[None, "tesseract", "rapidocr", "auto"],
+                    help="движок OCRmyPDF (по умолчанию tesseract)")
+    ap.add_argument("--no-rotate", dest="rotate", action="store_false", help="не определять поворот")
+    ap.add_argument("--no-deskew", dest="deskew", action="store_false", help="не выравнивать перекос")
+    ap.set_defaults(rotate=True, deskew=True)
+    ap.add_argument("-j", "--jobs", type=int, default=0, help="ядер на файл (0 = все)")
+    ap.add_argument("--workers", type=int, default=1, help="файлов параллельно (по умолчанию 1)")
+    ap.add_argument("--extra-args", nargs=argparse.REMAINDER, default=[],
+                    help="доп. аргументы в конец ocrmypdf (после --)")
+    ap.add_argument("--watch", metavar="DIR", default=None, help="следить за каталогом")
+    ap.add_argument("--poll-interval", type=int, default=30, help="интервал опроса без inotify, с")
+    ap.add_argument("--min-age", type=int, default=None,
+                    help="не брать файлы моложе N с (в --watch по умолчанию 10, иначе 0)")
+    ap.add_argument("--dry-run", action="store_true", help="только показать, что будет обработано")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    # ocrmypdf часто установлен в ~/.local/bin (pip --user / pipx) — добавляем в PATH
+    local_bin = str(Path.home() / ".local" / "bin")
+    if local_bin not in os.environ.get("PATH", "").split(":"):
+        os.environ["PATH"] = local_bin + ":" + os.environ.get("PATH", "")
+    args = parse_args(argv if argv is not None else sys.argv[1:])
+    os.environ.setdefault("OCR_PIPELINE_DEBUG", "1" if args.verbose else "")
+
+    # проверка окружения
+    missing = [c for c in ("ocrmypdf", "tesseract") if not have_cmd(c)]
+    if missing:
+        log(f"Не найдены обязательные команды: {', '.join(missing)}")
+        return 2
+    if args.min_age is None:
+        args.min_age = 10 if args.watch else 0
+
+    pl = Pipeline(args)
+
+    if args.dry_run:
+        files = pl.collect(args.paths)
+        for f in files:
+            print(f)
+        log(f"dry-run: файлов {len(files)}")
+        return 0
+
+    if args.watch:
+        return pl.watch(args.watch)
+
+    if not args.paths:
+        print("Укажите файлы/каталоги или --watch DIR (см. --help).", file=sys.stderr)
+        return 2
+    done, review, failed = pl.run_paths(args.paths)
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

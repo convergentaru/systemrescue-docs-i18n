@@ -1,0 +1,21 @@
+# systemd --user: пакетный прогон архива через bin/ocr-archive.sh.
+#   mkdir -p ~/.config/systemd/user
+#   cp examples/ocr-archive.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user start ocr-archive.service
+#   journalctl --user -u ocr-archive.service -f
+# Лог также пишется в $ARCHIVE_OUT/archive.log (по умолчанию /run/media/oleg/Ventoy1/OCR_OUT).
+
+[Unit]
+Description=OCR archive batch (rus+eng, PDF/A) -> external OUT
+After=local-fs.target
+
+[Service]
+Type=oneshot
+Environment=NICE=10
+ExecStart=/bin/nice -n 10 /home/oleg/projects/ocr-pipeline/bin/ocr-archive.sh
+TimeoutStartSec=infinity
+Nice=10
+
+[Install]
+WantedBy=default.target
