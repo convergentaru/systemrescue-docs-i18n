@@ -1,0 +1,22 @@
+# systemd --user unit для OCRmyPDF-обёртки.
+# Установка:
+#   mkdir -p ~/.config/systemd/user
+#   cp examples/ocrmypdf-watch.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ocrmypdf-watch.service
+#   journalctl --user -u ocrmypdf-watch.service -f
+#
+# Проверьте пути под свою машину.
+
+[Unit]
+Description=OCRmyPDF batch watcher (rus+eng)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/home/oleg/projects/ocr-pipeline/bin/ocrmypdf-batch.sh --watch /home/oleg/OCR/inbox/PDF
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target

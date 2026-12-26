@@ -1,0 +1,25 @@
+# systemd --user unit для pmOCR в режиме службы.
+# Установка:
+#   mkdir -p ~/.config/systemd/user
+#   cp examples/pmocr-srv.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now pmocr-srv.service
+#   journalctl --user -u pmocr-srv.service -f
+#
+# Каталоги мониторинга берутся из conf/pmocr.rus.conf:
+#   ~/OCR/inbox/PDF -> *_OCR.pdf, ~/OCR/inbox/TEXT -> *_OCR.txt,
+#   ~/OCR/inbox/CSV -> *_OCR.csv (CSV — эвристика по пробелам, см. README).
+# Проверьте пути под свою машину.
+
+[Unit]
+Description=pmOCR service (Tesseract, rus+eng)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/home/oleg/projects/ocr-pipeline/pmocr/pmocr.sh --config=/home/oleg/projects/ocr-pipeline/conf/pmocr.rus.conf --service
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target
