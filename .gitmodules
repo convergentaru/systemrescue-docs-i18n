@@ -1,0 +1,3 @@
+[submodule "projects/ocr-pipeline/pmocr"]
+	path = projects/ocr-pipeline/pmocr
+	url = https://github.com/convergentaru/pmOCR.git

@@ -7,8 +7,9 @@
 
 ```
 ocr-pipeline/
-├── pmocr/                      pmOCR 1.8.2 (upstream deajan/pmOCR, BSD-3-Clause, архив с 06.01.2024)
-├── conf/pmocr.rus.conf         наш конфиг pmOCR: tesseract, rus+eng, без почты, каталоги ~/OCR
+├── pmocr/                      submodule: наш форк https://github.com/convergentaru/pmOCR
+│                              (pmOCR 1.8.2, BSD-3-Clause; upstream deajan/pmOCR заморожен 06.01.2024)
+│   └── conf/pmocr.rus.conf     наш конфиг pmOCR: tesseract, rus+eng, без почты, каталоги ~/OCR
 ├── bin/ocrmypdf-batch.sh       пакетная обёртка над OCRmyPDF + режим наблюдения
 ├── bin/install-local.sh        создаёт каталоги ~/OCR и проверяет зависимости (без root)
 ├── examples/ocrmypdf-watch.service  systemd --user unit для наблюдения
@@ -41,11 +42,11 @@ cd /home/oleg/projects/ocr-pipeline
 ./bin/ocrmypdf-batch.sh --watch ~/OCR/inbox/PDF
 
 # 2) pmOCR — пакетно (один целевой формат за прогон!):
-./pmocr/pmocr.sh --config=conf/pmocr.rus.conf --batch --target=pdf ~/OCR/inbox/PDF
-./pmocr/pmocr.sh --config=conf/pmocr.rus.conf --batch --target=txt ~/OCR/inbox/PDF
+./pmocr/pmocr.sh --config=pmocr/conf/pmocr.rus.conf --batch --target=pdf ~/OCR/inbox/PDF
+./pmocr/pmocr.sh --config=pmocr/conf/pmocr.rus.conf --batch --target=txt ~/OCR/inbox/PDF
 
 #    служба (мониторинг ~/OCR/inbox/{PDF,TEXT,CSV}):
-./pmocr/pmocr.sh --config=conf/pmocr.rus.conf --service
+./pmocr/pmocr.sh --config=pmocr/conf/pmocr.rus.conf --service
 ```
 
 Оба инструмента по умолчанию кладут результаты рядом с исходниками (`*_OCR.pdf`) и
@@ -53,7 +54,7 @@ cd /home/oleg/projects/ocr-pipeline
 
 ## pmOCR: что настроено и грабли
 
-`conf/pmocr.rus.conf` отличается от `default.conf`:
+`pmocr/conf/pmocr.rus.conf` (в форке) отличается от upstream `default.conf`:
 
 | Параметр | Значение | Зачем |
 |---|---|---|
@@ -69,12 +70,12 @@ cd /home/oleg/projects/ocr-pipeline
 | `FILE_PERMISSIONS` | `644` | по умолчанию umask 0077 даёт `600` |
 | `CHECK_PDF` | `true` | пропуск PDF с готовым текстовым слоем |
 
-**Важная грабля №1 — затирание результата.** При `FILENAME_ADDITION=''` pmOCR после
-успеха переименовывает исходник в `<имя>_OCR.pdf` — то же имя, что у результата OCR,
-и исходник затирает распознанный файл (получается просто копия скана без текста).
-В нашем конфиге включён `MOVE_ORIGINAL_ON_SUCCESS`, поэтому исходник уезжает в
-`~/OCR/done/`, а результат остаётся `*_OCR.pdf`. Альтернатива — вернуть
-`FILENAME_ADDITION` с датой, как в upstream.
+**Важная грабля №1 — затирание результата (исправлено в нашем форке).** При
+`FILENAME_ADDITION=''` upstream-pmOCR после успеха переименовывает исходник в
+`<имя>_OCR.pdf` — то же имя, что у результата OCR, и исходник затирает распознанный
+файл (получается копия скана без текста). В форке `convergentaru/pmOCR` это исправлено
+(при совпадении имён исходник получает метку времени), а в нашем конфиге дополнительно
+включён `MOVE_ORIGINAL_ON_SUCCESS`, поэтому исходник уезжает в `~/OCR/done/`.
 
 **Грабля №2 — несколько `--target` за один запуск.** pmOCR обрабатывает цели
 последовательно, и после первой исходник уже переименован/перенесён → `--target=pdf
@@ -131,4 +132,6 @@ OCRmyPDF; pmOCR полезен, если нужны именно его цели
 ## Лицензии
 
 - `pmocr/` — код deajan/pmOCR 1.8.2, лицензия BSD-3-Clause (`pmocr/LICENCE.TXT`).
-- `conf/pmocr.rus.conf`, `bin/`, `examples/` — наши скрипты и конфиги.
+- `pmocr/` — submodule на форк https://github.com/convergentaru/pmOCR: upstream + наш конфиг
+  `conf/pmocr.rus.conf`, исправление затирания результата и выключенный по умолчанию `--oem 0`.
+- `bin/`, `examples/`, `README.md` — наши скрипты, юниты и документация.

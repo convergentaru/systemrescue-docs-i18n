@@ -50,10 +50,10 @@ cat <<EOF
 Готово. Примеры запуска:
 
   # pmOCR (Tesseract), PDF с текстовым слоем:
-  $BASE/pmocr/pmocr.sh --config=$BASE/conf/pmocr.rus.conf --batch --target=pdf ~/OCR/inbox/PDF
+  $BASE/pmocr/pmocr.sh --config=$BASE/pmocr/conf/pmocr.rus.conf --batch --target=pdf ~/OCR/inbox/PDF
 
   # pmOCR, только текст:
-  $BASE/pmocr/pmocr.sh --config=$BASE/conf/pmocr.rus.conf --batch --target=txt ~/OCR/inbox/PDF
+  $BASE/pmocr/pmocr.sh --config=$BASE/pmocr/conf/pmocr.rus.conf --batch --target=txt ~/OCR/inbox/PDF
 
   # OCRmyPDF, пакетно (PDF/A — добавьте --output-type pdfa):
   $BASE/bin/ocrmypdf-batch.sh ~/OCR/inbox/PDF
