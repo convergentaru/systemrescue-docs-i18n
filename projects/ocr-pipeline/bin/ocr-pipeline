@@ -274,7 +274,7 @@ def analyze_text(text, pages, lang):
 # ---------------------------------------------------------------- состояние (SQLite)
 def db_open(path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(path), timeout=60)
+    con = sqlite3.connect(str(path), timeout=60, check_same_thread=False)
     con.execute("""CREATE TABLE IF NOT EXISTS documents (
         sha256 TEXT PRIMARY KEY,
         source TEXT NOT NULL,
@@ -346,11 +346,20 @@ class Pipeline:
         for d in (self.out, self.review, self.failed):
             d.mkdir(parents=True, exist_ok=True)
         self.con = db_open(self.state_path)
+        self.db_lock = threading.Lock()
         self.out_index = self.out / "index.tsv"
         self.review_index = self.review / "index.tsv"
         self.failed_index = self.failed / "index.tsv"
         self.hdr = ["updated_at", "status", "confidence", "known_share", "chars", "pages",
                     "duration_ms", "source", "output_pdf", "reasons"]
+
+    def _db_get(self, sha):
+        with self.db_lock:
+            return db_get(self.con, sha)
+
+    def _db_put(self, row):
+        with self.db_lock:
+            db_put(self.con, row)
 
     # -- отбор файлов
     def is_candidate(self, path):
@@ -385,7 +394,7 @@ class Pipeline:
             return {"status": "skipped", "path": str(src)}
 
         sha = sha256_file(src)
-        rec = db_get(self.con, sha)
+        rec = self._db_get(sha)
         if rec and not self.args.force and rec[0] in ("done", "review", "failed"):
             log(f"Пропуск (уже обработан, статус {rec[0]}): {src}")
             return {"status": "skipped", "path": str(src), "sha256": sha}
@@ -458,7 +467,7 @@ class Pipeline:
                     f.unlink()
                 except OSError:
                     pass
-            db_put(self.con, {"sha256": sha, "source": str(src), "source_size": src.stat().st_size,
+            self._db_put({"sha256": sha, "source": str(src), "source_size": src.stat().st_size,
                               "pages": pages, "status": "failed", "duration_ms": dur_ms,
                               "lang": self.args.lang, "output_type": used_type, "error": err[:500]})
             index_append(self.failed_index, self.hdr,
@@ -469,7 +478,7 @@ class Pipeline:
 
         if rc == 6:
             log(f"Пропуск (OCRmyPDF: текст уже есть): {src}")
-            db_put(self.con, {"sha256": sha, "source": str(src), "source_size": src.stat().st_size,
+            self._db_put({"sha256": sha, "source": str(src), "source_size": src.stat().st_size,
                               "pages": pages, "status": "skipped", "lang": self.args.lang,
                               "output_type": used_type, "duration_ms": dur_ms})
             return {"status": "skipped", "path": str(src), "sha256": sha}
@@ -565,7 +574,7 @@ class Pipeline:
                           ""])
             log(f"Готово ({dur_ms} мс, симв. {qa['chars']}, known {qa['known_share']}): {src}")
 
-        db_put(self.con, {
+        self._db_put({
             "sha256": sha, "source": str(src), "source_size": src.stat().st_size,
             "pages": pages, "status": status,
             "output_pdf": man["outputs"]["pdf"], "output_txt": man["outputs"]["txt"],

@@ -5,6 +5,7 @@
 #   systemctl --user start ocr-archive.service
 #   journalctl --user -u ocr-archive.service -f
 # Лог также пишется в $ARCHIVE_OUT/archive.log (по умолчанию /run/media/oleg/Ventoy1/OCR_OUT).
+# TMPDIR у ocr-archive.sh — /tmp/ocr-archive-tmp (не exFAT: OCRmyPDF делает симлинк).
 
 [Unit]
 Description=OCR archive batch (rus+eng, PDF/A) -> external OUT

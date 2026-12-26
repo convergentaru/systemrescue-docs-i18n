@@ -75,8 +75,10 @@ journalctl --user -u ocr-pipeline-watch.service -f
 - `source_mirror/` — 566 фото документов (~4 ГБ).
 
 **Важно:** на корневом разделе свободно ~2 ГБ, поэтому OUT для архива вынесен на
-внешний диск: **`/run/media/oleg/Ventoy1/OCR_OUT`** (396 ГБ свободно), там же
-`TMPDIR` (`OCR_OUT/.tmp`). Исходники не изменяются.
+внешний диск: **`/run/media/oleg/Ventoy1/OCR_OUT`** (396 ГБ свободно). `TMPDIR` при этом
+остаётся на `/tmp/ocr-archive-tmp` (tmpfs): Ventoy1 — exFAT, а OCRmyPDF делает симлинк
+на исходник в temp-каталоге, и на exFAT падает с `PermissionError` (код 15). Для одного
+тома нужно ~1–2 ГБ temp. Исходники не изменяются.
 
 Запуск (systemd --user, переживает закрытие сессии/чата):
 

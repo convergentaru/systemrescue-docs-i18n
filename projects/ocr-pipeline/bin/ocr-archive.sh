@@ -22,7 +22,9 @@ export OCR_OUT="$OUT"
 export OCR_REVIEW="$OUT/review"
 export OCR_FAILED="$OUT/failed"
 export OCR_STATE="$STATE"
-export TMPDIR="${ARCHIVE_TMP:-$OUT/.tmp}"
+# ВАЖНО: TMPDIR не на exFAT (Ventoy1): OCRmyPDF делает симлинк на исходник и падает
+# с PermissionError. /tmp (tmpfs) или другой ext4-каталог с местом подходит.
+export TMPDIR="${ARCHIVE_TMP:-/tmp/ocr-archive-tmp}"
 
 mkdir -p "$OUT" "$OCR_REVIEW" "$OCR_FAILED" "$TMPDIR" "$(dirname "$STATE")"
 
