@@ -3,6 +3,10 @@
 Рабочая папка: `/home/oleg/projects/ocr-pipeline`. Настроены оба варианта распознавания
 русских сканов и проверены на тестовом документе.
 
+- **ТЗ на МВП и развитие:** [`ocr-mvp-tz.md`](ocr-mvp-tz.md) — архитектура, алгоритмы,
+  этапы P0–P3, критерии приёмки, бэклог и что нужно от владельца документов.
+- **Приёмочный тест:** `./tests/acceptance.sh` (проверено 26.12.2026: все проверки пройдены).
+
 ## Состав
 
 ```
@@ -15,6 +19,8 @@ ocr-pipeline/
 ├── examples/ocrmypdf-watch.service  systemd --user unit для наблюдения
 ├── examples/pmocr-srv.service       systemd --user unit для службы pmOCR
 ├── tests/sample_scan.pdf|png   тестовый «скан» (русский текст, 300 dpi)
+├── tests/acceptance.sh         приёмочный тест MVP (пакет, sidecar, пропуск, ошибки, pmOCR)
+├── ocr-mvp-tz.md                ТЗ: архитектура, алгоритмы, этапы, критерии приёмки
 └── README.md
 ```
 
